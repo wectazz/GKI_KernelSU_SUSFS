@@ -636,24 +636,39 @@ jobs:
         run: |
           CUSTOM_TAG="${{ vars.MANAGER_STR }}"
 
-          # main 使用 Kbuild，builtin 与部分固定旧版本使用 Makefile。
-          if [ -f ./kernel/Kbuild ]; then
-            KBUILD_FILE="./kernel/Kbuild"
-          elif [ -f ./kernel/Makefile ]; then
-            KBUILD_FILE="./kernel/Makefile"
-          else
-            echo "未找到 SukiSU 构建文件，跳过版本标识定制"
-            exit 0
-          fi
+          # SukiSU 的版本字符串位置随分支演变，不能只认 kernel/Kbuild：
+          #   - 旧版 main：kernel/Kbuild 里的 define get_ksu_version_full
+          #   - 新版 main：kernel/Kbuild 里的 KSU_VERSION_FULL :=
+          #   - builtin（unity build）：kernel/kbuild-config/version.mk 里的 KSU_VERSION_FULL :=
+          #   - 部分固定旧版本：kernel/Makefile
+          # 逐个探测候选文件，取第一个能识别格式的。
+          detect_version_format() {
+            if grep -qE '^[[:space:]]*define get_ksu_version_full$' "$1"; then
+              VERSION_FORMAT="legacy"
+              VERSION_TOKEN='$1'
+              return 0
+            fi
+            if grep -qE '^[[:space:]]*KSU_VERSION_FULL[[:space:]]*(:=|=)' "$1"; then
+              VERSION_FORMAT="assignment"
+              VERSION_TOKEN='$(VERSION_TAG)'
+              return 0
+            fi
+            return 1
+          }
 
-          if grep -qE '^[[:space:]]*define get_ksu_version_full$' "$KBUILD_FILE"; then
-            VERSION_FORMAT="legacy"
-            VERSION_TOKEN='$1'
-          elif grep -qE '^[[:space:]]*KSU_VERSION_FULL[[:space:]]*:=' "$KBUILD_FILE"; then
-            VERSION_FORMAT="assignment"
-            VERSION_TOKEN='$(VERSION_TAG)'
-          else
-            echo "::error::无法识别 $KBUILD_FILE 的 SukiSU 版本字符串格式"
+          KBUILD_FILE=""
+          VERSION_FORMAT=""
+          VERSION_TOKEN=""
+          for CANDIDATE in ./kernel/Kbuild ./kernel/kbuild-config/version.mk ./kernel/Makefile; do
+            [ -f "$CANDIDATE" ] || continue
+            if detect_version_format "$CANDIDATE"; then
+              KBUILD_FILE="$CANDIDATE"
+              break
+            fi
+          done
+
+          if [ -z "$KBUILD_FILE" ]; then
+            echo "::error::无法识别 SukiSU 版本字符串格式（kernel/Kbuild、kernel/kbuild-config/version.mk、kernel/Makefile 均不匹配）"
             exit 1
           fi
 
@@ -688,7 +703,7 @@ jobs:
               in_block = 0
               next
             }
-            format == "assignment" && /^[[:space:]]*KSU_VERSION_FULL[[:space:]]*:=/ {
+            format == "assignment" && /^[[:space:]]*KSU_VERSION_FULL[[:space:]]*(:=|=)/ {
               print "KSU_VERSION_FULL := " body
               replaced = 1
               next
